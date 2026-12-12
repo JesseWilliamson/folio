@@ -1,0 +1,527 @@
+use super::*;
+pub const BG: u32 = 0x1e1e1e;
+const SIDE: u32 = 0x262626;
+const LINE: u32 = 0x363636;
+pub const DIM: u32 = 0x999999;
+pub const ACC: u32 = 0xb39afa;
+pub fn row() -> Div {
+    div().flex().items_center()
+}
+pub fn col() -> Div {
+    div().flex().flex_col()
+}
+fn space() -> Div {
+    div().flex_1()
+}
+fn icon(name: &str) -> Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(px(17.))
+        .text_color(rgb(0xbababa))
+}
+pub fn action(id: impl Into<ElementId>, cmd: Cmd, cx: &Context<Folio>) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .rounded(px(5.))
+        .hover(|d| d.bg(rgb(0x393939)))
+        .on_click(cx.listener(move |s, _, w, cx| {
+            cx.stop_propagation();
+            s.run(cmd.clone(), w, cx)
+        }))
+}
+fn button(name: &'static str, c: Cmd, cx: &Context<Folio>) -> Stateful<Div> {
+    let tip = match c {
+        Graph => "Graph view",
+        New => "New note",
+        Daily => "Open today's daily note",
+        Palette => "Command palette",
+        Files => "File explorer",
+        Stars => "Bookmarks",
+        Star => "Toggle bookmark",
+        Left => "Toggle left sidebar",
+        Right => "Toggle right sidebar",
+        Sort => "Reverse sort order",
+        Links => "Backlinks",
+        Outline => "Outline",
+        Read => "Switch reading and editing views",
+        Search => "Search vault",
+        Back => "Go back",
+        Forward => "Go forward",
+        Reload => "Reload vault",
+        _ => name,
+    };
+    action(name, c, cx)
+        .size(px(29.))
+        .justify_center()
+        .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
+        .child(icon(name))
+}
+fn bar() -> Div {
+    row().flex_shrink_0().h(px(39.)).px(px(8.)).gap(px(2.))
+}
+fn label(s: impl Into<SharedString>) -> Div {
+    div().truncate().child(s.into())
+}
+impl Folio {
+    fn explorer(&self, cx: &Context<Self>) -> Div {
+        let mut list = col()
+            .id("files")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(9.))
+            .pb_4();
+        let mut folders = HashSet::new();
+        for (n, (key, cmd)) in self.matches(cx).into_iter().enumerate() {
+            let mut indent = 0.;
+            let mut skip = false;
+            if self.mode == Files {
+                let mut prefix = String::new();
+                let mut parts = key.split('/').peekable();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_none() {
+                        break;
+                    }
+                    if !prefix.is_empty() {
+                        prefix.push('/')
+                    }
+                    prefix.push_str(part);
+                    let closed = self.collapsed.contains(&prefix);
+                    if folders.insert(prefix.clone()) {
+                        list = list.child(
+                            action(
+                                SharedString::from(format!("dir-{prefix}")),
+                                Folder(prefix.clone()),
+                                cx,
+                            )
+                            .h(px(27.))
+                            .pl(px(indent + 4.))
+                            .gap_1()
+                            .child(
+                                icon(if closed {
+                                    "chevron-right"
+                                } else {
+                                    "chevron-down"
+                                })
+                                .size(px(14.)),
+                            )
+                            .child(part.to_owned()),
+                        )
+                    }
+                    if closed {
+                        skip = true;
+                        break;
+                    }
+                    indent += 15.;
+                }
+            }
+            if skip {
+                continue;
+            }
+            let text = if self.mode == Files {
+                title(&key).to_owned()
+            } else {
+                key.clone()
+            };
+            list = list.child(
+                action(("file", n), cmd, cx)
+                    .h(px(27.))
+                    .pl(px(indent + 21.))
+                    .pr_1()
+                    .when(self.key == key && !self.graph, |d| {
+                        d.bg(rgb(0x3d3d3d)).text_color(rgb(0xe5e5e5))
+                    })
+                    .child(label(text)),
+            )
+        }
+        let mut panel = col()
+            .w(px(229.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(SIDE))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .text_color(rgb(0xbcbcbc));
+        panel = panel.child(
+            bar()
+                .child(button("folder-closed", Files, cx))
+                .child(button("search", Search, cx))
+                .child(button("star", Stars, cx))
+                .child(space())
+                .child(button("panel-left", Left, cx)),
+        );
+        panel = if matches!(self.mode, New | Search | Palette) {
+            panel.child(
+                col()
+                    .p_2()
+                    .gap_2()
+                    .child(match self.mode {
+                        New => "New note · Folder/Name",
+                        Search => "Search all notes",
+                        _ => "Command palette",
+                    })
+                    .child(Input::new(&self.query).cleanable(true))
+                    .when(self.mode == New, |d| {
+                        d.child(
+                            action("create", Submit, cx)
+                                .justify_center()
+                                .bg(rgb(0x7854ce))
+                                .text_color(white())
+                                .h_7()
+                                .child("Create note"),
+                        )
+                    }),
+            )
+        } else {
+            panel.child(
+                bar()
+                    .justify_center()
+                    .child(button("plus", New, cx))
+                    .child(button(
+                        if self.reverse {
+                            "sort-descending"
+                        } else {
+                            "sort-ascending"
+                        },
+                        Sort,
+                        cx,
+                    ))
+                    .child(button("redo-2", Reload, cx)),
+            )
+        };
+        panel.child(list).child(
+            bar()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(icon("folder"))
+                .child(div().w_1())
+                .child(label(
+                    self.vault
+                        .root
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string(),
+                ))
+                .child(space())
+                .child(button("square-terminal", Palette, cx)),
+        )
+    }
+    fn inspector(&self, body: &str, cx: &Context<Self>) -> Div {
+        let mut panel = col()
+            .w(px(246.))
+            .flex_shrink_0()
+            .h_full()
+            .border_l_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(SIDE))
+            .child(
+                bar()
+                    .child(button("arrow-left", Links, cx))
+                    .child(button("menu", Outline, cx))
+                    .child(space())
+                    .child(button("panel-right", Right, cx)),
+            );
+        let mut list = col()
+            .id("refs")
+            .flex_1()
+            .overflow_y_scroll()
+            .px_3()
+            .text_color(rgb(0xbababa));
+        if self.right_mode == Outline {
+            list = list.child(section("Outline".into()));
+            for l in body
+                .lines()
+                .filter(|l| l.starts_with('#') && l.trim_start_matches('#').starts_with(' '))
+            {
+                list = list.child(
+                    div()
+                        .py_1()
+                        .pl(px((l.len() - l.trim_start_matches('#').len()) as f32 * 9.))
+                        .child(l.trim_start_matches('#').trim().to_string()),
+                )
+            }
+        } else {
+            let incoming: Vec<_> = self
+                .vault
+                .notes
+                .iter()
+                .filter(|(k, v)| {
+                    links(v)
+                        .iter()
+                        .any(|t| self.vault.resolve(k, t).as_ref() == Some(&self.key))
+                })
+                .collect();
+            list = list.child(section(format!("Linked mentions   {}", incoming.len())));
+            for (i, (k, v)) in incoming.into_iter().enumerate() {
+                let snippet = v
+                    .lines()
+                    .find(|l| l.contains("[["))
+                    .unwrap_or_default()
+                    .replace("[[", "")
+                    .replace("]]", "");
+                list = list.child(
+                    action(("ref", i), Open(k.clone()), cx)
+                        .flex_col()
+                        .items_start()
+                        .px_2()
+                        .py_2()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title(k).to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(DIM))
+                                .line_height(px(18.))
+                                .child(snippet.chars().take(110).collect::<String>()),
+                        ),
+                )
+            }
+            let targets = links(body);
+            list = list.child(section(format!("Outgoing links   {}", targets.len())));
+            for (i, t) in targets.into_iter().enumerate() {
+                list = list.child(
+                    action(("dest", i), Follow(t.clone()), cx)
+                        .px_2()
+                        .h_7()
+                        .child(label(t)),
+                )
+            }
+        }
+        panel = panel.child(list);
+        panel
+    }
+}
+fn section(name: String) -> Div {
+    row()
+        .flex_shrink_0()
+        .gap_1()
+        .mt_3()
+        .mb_1()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(0xd3d3d3))
+        .child(icon("chevron-down").size(px(13.)))
+        .child(name)
+}
+impl Render for Folio {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.key.is_empty() {
+            SharedString::default()
+        } else {
+            self.editor.read(cx).value()
+        };
+        let mut tabs = row()
+            .id("tabs")
+            .flex_1()
+            .h_full()
+            .overflow_x_scroll()
+            .items_end();
+        for (i, k) in self.tabs.iter().enumerate() {
+            tabs = tabs.child(
+                action(("tab", i), Open(k.clone()), cx)
+                    .rounded_b_none()
+                    .rounded_t(px(8.))
+                    .gap_2()
+                    .h(px(34.))
+                    .w(px(161.))
+                    .pl_3()
+                    .pr_1()
+                    .when(self.key == *k && !self.graph, |d| d.bg(rgb(BG)))
+                    .child(icon("file").size(px(14.)))
+                    .child(label(title(k).to_string()))
+                    .child(space())
+                    .child(
+                        action(("close", i), Close(k.clone()), cx)
+                            .p_1()
+                            .child(icon("close").size(px(13.))),
+                    ),
+            )
+        }
+        if self.graph {
+            tabs = tabs.child(
+                action("graph-tab", Graph, cx)
+                    .bg(rgb(BG))
+                    .px_3()
+                    .h(px(34.))
+                    .child("Graph view    ×"),
+            )
+        }
+        let right = self.right && w.viewport_size().width > px(960.);
+        let mut center = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(BG))
+            .child(
+                bar()
+                    .bg(rgb(SIDE))
+                    .when(!self.left, |d| d.child(button("panel-left", Left, cx)))
+                    .child(tabs.child(button("plus", New, cx)))
+                    .when(!right, |d| d.child(button("panel-right", Right, cx))),
+            )
+            .child(
+                bar()
+                    .child(button("arrow-left", Back, cx))
+                    .child(button("arrow-right", Forward, cx))
+                    .child(space())
+                    .child(label(if self.graph {
+                        "Graph view".into()
+                    } else {
+                        self.key.replace('/', "   /   ")
+                    }))
+                    .child(space())
+                    .child(button(
+                        if self.stars.contains(&self.key) {
+                            "star-off"
+                        } else {
+                            "star"
+                        },
+                        Star,
+                        cx,
+                    ))
+                    .child(button(
+                        if self.reading { "file" } else { "book-open" },
+                        Read,
+                        cx,
+                    ))
+                    .child(button("ellipsis", Palette, cx)),
+            );
+        let content = if self.graph {
+            self.network(cx).into_any_element()
+        } else if self.key.is_empty() {
+            col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    action("new", New, cx)
+                        .text_color(rgb(ACC))
+                        .child("Create a new note"),
+                )
+                .child(action("switch", Search, cx).child("Open a note"))
+                .into_any_element()
+        } else {
+            let page = col()
+                .w_full()
+                .max_w(px(754.))
+                .mx_auto()
+                .px(px(32.))
+                .pt(px(30.))
+                .text_size(px(16.))
+                .line_height(px(25.))
+                .text_color(rgb(0xdadada))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(30.))
+                        .line_height(px(40.))
+                        .font_weight(FontWeight::BOLD)
+                        .mb(px(17.))
+                        .child(title(&self.key).to_string()),
+                );
+            if self.reading {
+                col()
+                    .id(SharedString::from(format!("reading/{}", self.key)))
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(
+                        page.flex_shrink_0()
+                            .pb_20()
+                            .children(reader::render(&body, cx)),
+                    )
+                    .into_any_element()
+            } else {
+                page.flex_1()
+                    .min_h_0()
+                    .pb_3()
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            Input::new(&self.editor)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .h_full(),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        center = center.child(content).child(
+            row()
+                .flex_shrink_0()
+                .justify_end()
+                .gap_3()
+                .px_3()
+                .h(px(26.))
+                .text_size(px(12.))
+                .text_color(rgb(DIM))
+                .child(if self.dirty { "Saving…" } else { "" })
+                .child(format!("{} words", body.split_whitespace().count()))
+                .child(format!("{} characters", body.chars().count())),
+        );
+        let rail = col()
+            .id("ribbon")
+            .w(px(43.))
+            .flex_shrink_0()
+            .pt_1()
+            .items_center()
+            .gap_1()
+            .bg(rgb(SIDE))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(button("search", Search, cx))
+            .child(button("plus", New, cx))
+            .child(button("chart-pie", Graph, cx))
+            .child(button("calendar", Daily, cx))
+            .child(button("square-terminal", Palette, cx))
+            .child(space())
+            .child(button("panel-left", Left, cx))
+            .child(div().h_1());
+        col()
+            .size_full()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::keys))
+            .text_size(px(13.))
+            .text_color(rgb(0xc6c6c6))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(rail)
+                    .when(
+                        self.left && w.viewport_size().width > px(620.)
+                            || matches!(self.mode, Search | Palette | New),
+                        |d| d.child(self.explorer(cx).id("explorer")),
+                    )
+                    .child(center)
+                    .when(right, |d| {
+                        d.child(self.inspector(&body, cx).id("inspector"))
+                    }),
+            )
+            .when(!self.error.is_empty(), |d| {
+                d.child(
+                    row()
+                        .bg(rgb(0x632635))
+                        .p_2()
+                        .child(self.error.clone())
+                        .child(space())
+                        .when(self.dirty, |d| {
+                            d.child(
+                                action("recover", Recover, cx)
+                                    .px_3()
+                                    .py_1()
+                                    .bg(rgb(0x422332))
+                                    .child("Save draft as new note"),
+                            )
+                        }),
+                )
+            })
+    }
+}
