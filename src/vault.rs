@@ -31,6 +31,7 @@ pub fn links(body: &str) -> Vec<String> {
 pub struct Vault {
     pub root: PathBuf,
     pub notes: BTreeMap<String, String>,
+    pub incoming: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 impl Vault {
     pub fn load(root: &Path) -> Result<Self> {
@@ -58,7 +59,29 @@ impl Vault {
                     .with_context(|| format!("Cannot read {}", e.path().display()))?,
             );
         }
-        Ok(Self { root, notes })
+        let mut v = Self {
+            root,
+            notes,
+            incoming: BTreeMap::new(),
+        };
+        v.rebuild();
+        Ok(v)
+    }
+    fn index(&mut self, key: &str) {
+        for link in links(&self.notes[key]) {
+            if let Some(target) = self.resolve(key, &link) {
+                self.incoming
+                    .entry(target)
+                    .or_default()
+                    .insert(key.to_owned());
+            }
+        }
+    }
+    fn rebuild(&mut self) {
+        self.incoming.clear();
+        for k in self.notes.keys().cloned().collect::<Vec<_>>() {
+            self.index(&k)
+        }
     }
     pub fn resolve(&self, from: &str, link: &str) -> Option<String> {
         let target = link.split('#').next()?.trim();
@@ -107,6 +130,7 @@ impl Vault {
         }
         fs::File::create_new(path)?;
         self.notes.insert(name.into(), String::new());
+        self.rebuild();
         Ok(name.to_owned())
     }
     pub fn save(&mut self, key: &str, body: String) -> Result<()> {
@@ -128,6 +152,10 @@ impl Vault {
         );
         tmp.persist(path)?;
         *old = body;
+        for refs in self.incoming.values_mut() {
+            refs.remove(key);
+        }
+        self.index(key);
         Ok(())
     }
 }
@@ -198,4 +226,17 @@ mod tests {
         assert!(!outside.path().join("X.md").exists());
         Ok(())
     }
+}
+
+#[test]
+fn refresh_backlinks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut v = Vault::load(dir.path())?;
+    v.create("A")?;
+    v.save("A", "[[B]]".into())?;
+    v.create("Folder/B")?;
+    assert!(v.incoming["Folder/B"].contains("A"));
+    v.save("A", "no links".into())?;
+    assert!(v.incoming["Folder/B"].is_empty());
+    Ok(())
 }

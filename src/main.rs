@@ -1,5 +1,6 @@
 mod graph;
 mod reader;
+mod session;
 mod ui;
 mod vault;
 use gpui::{prelude::*, *};
@@ -30,6 +31,7 @@ enum Cmd {
     Cancel,
     Submit,
     Palette,
+    Switch,
     Reload,
     Sort,
     Star,
@@ -50,6 +52,8 @@ struct Folio {
     query: Entity<InputState>,
     focus: FocusHandle,
     mode: Cmd,
+    selected: usize,
+    buffers: std::collections::HashMap<String, (Entity<InputState>, bool)>,
     right_mode: Cmd,
     collapsed: HashSet<String>,
     stars: HashSet<String>,
@@ -67,13 +71,16 @@ impl Folio {
     fn new(vault: Vault, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(w, cx).placeholder("Type here…"));
         cx.subscribe_in(&query, w, |this, _, e, w, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.selected = 0;
+            }
             if matches!(e, InputEvent::PressEnter { .. }) {
                 this.run(Submit, w, cx)
             }
             cx.notify()
         })
         .detach();
-        let first = vault
+        let mut first = vault
             .notes
             .get_key_value("Field journal")
             .or_else(|| vault.notes.first_key_value())
@@ -88,6 +95,8 @@ impl Folio {
             query,
             focus: cx.focus_handle(),
             mode: Files,
+            selected: 0,
+            buffers: Default::default(),
             right_mode: Links,
             collapsed: HashSet::new(),
             stars: HashSet::new(),
@@ -101,6 +110,16 @@ impl Folio {
             timer: None,
             subscription: None,
         };
+        if let Some(session) = session::Session::load(&s.vault) {
+            if s.vault.notes.contains_key(&session.current) {
+                first = Some(session.current)
+            }
+            s.tabs = session.tabs;
+            s.stars = session.stars;
+            s.left = session.left;
+            s.right = session.right;
+            s.collapsed = session.collapsed;
+        }
         w.focus(&s.focus);
         if let Some(k) = first {
             s.open(k, w, cx)
@@ -116,19 +135,32 @@ impl Folio {
         if !self.tabs.contains(&k) {
             self.tabs.push(k.clone())
         }
+        if self.tabs.contains(&self.key) && self.key != k {
+            self.buffers
+                .insert(self.key.clone(), (self.editor.clone(), self.reading));
+        }
         self.key = k;
         self.graph = false;
         self.mode = Files;
         self.reading = !body.is_empty();
         self.dirty = false;
-        self.editor = cx.new(|cx| {
-            InputState::new(w, cx)
-                .multi_line(true)
-                .soft_wrap(true)
-                .searchable(true)
-                .placeholder("Start writing…")
-                .default_value(body.clone())
-        });
+        if let Some((editor, reading)) = self
+            .buffers
+            .remove(&self.key)
+            .filter(|(ed, _)| ed.read(cx).value().as_ref() == body.as_str())
+        {
+            self.editor = editor;
+            self.reading = reading;
+        } else {
+            self.editor = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .multi_line(true)
+                    .soft_wrap(true)
+                    .searchable(true)
+                    .placeholder("Start writing…")
+                    .default_value(body.clone())
+            });
+        }
         self.subscription = Some(cx.subscribe_in(&self.editor, w, |s, _, e, _, cx| {
             if matches!(e, InputEvent::Change) {
                 s.dirty = true;
@@ -201,6 +233,7 @@ impl Folio {
             .iter()
             .filter(|(k, v)| match self.mode {
                 Stars => self.stars.contains(*k),
+                Switch => k.to_lowercase().contains(&q),
                 Search => k.to_lowercase().contains(&q) || v.to_lowercase().contains(&q),
                 _ => true,
             })
@@ -244,6 +277,10 @@ impl Folio {
             return;
         }
         self.error.clear();
+        if matches!(self.mode, Palette | Switch) && cmd != Submit {
+            self.mode = Files;
+            self.restore_focus(w, cx);
+        }
         match cmd {
             Recover | Save => {}
             Open(k) => {
@@ -255,6 +292,7 @@ impl Folio {
             }
             Close(k) => {
                 self.tabs.retain(|v| v != &k);
+                self.buffers.remove(&k);
                 if self.key == k {
                     if let Some(last) = self.tabs.last() {
                         self.open(last.clone(), w, cx)
@@ -282,7 +320,8 @@ impl Folio {
                     self.open(k, w, cx)
                 }
             }
-            Search | New | Palette => {
+            Search | New | Palette | Switch => {
+                self.selected = 0;
                 self.left = true;
                 self.mode = cmd;
                 self.query.update(cx, |q, cx| {
@@ -322,8 +361,9 @@ impl Folio {
                         Ok(k) => self.run(Open(k), w, cx),
                         Err(e) => self.error = e.to_string(),
                     }
-                } else if let Some((_, c)) = self.matches(cx).first() {
+                } else if let Some((_, c)) = self.matches(cx).get(self.selected) {
                     self.mode = Files;
+                    self.restore_focus(w, cx);
                     self.run(c.clone(), w, cx)
                 }
             }
@@ -361,6 +401,7 @@ impl Folio {
             Reload => match Vault::load(&self.vault.root) {
                 Ok(v) => {
                     self.vault = v;
+                    self.buffers.clear();
                     self.tabs.retain(|k| self.vault.notes.contains_key(k));
                     self.past.clear();
                     self.future.clear();
@@ -387,14 +428,25 @@ impl Folio {
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let k = e.keystroke.key.as_str();
+        if matches!(self.mode, Palette | Switch) && matches!(k, "up" | "down") {
+            let len = self.matches(cx).len().min(10);
+            if len > 0 {
+                self.selected = (self.selected + if k == "up" { len - 1 } else { 1 }) % len;
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
+        }
         let c = if m.control || m.platform {
             match k {
                 "n" => New,
                 "p" => Palette,
-                "o" => Search,
+                "o" => Switch,
                 "g" => Graph,
                 "e" => Read,
                 "s" => Save,
+                "w" if self.graph => Graph,
                 "w" => Close(self.key.clone()),
                 "b" if m.shift => Left,
                 "f" if m.shift => Search,
@@ -420,6 +472,11 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
+            use gpui_component::input::{MoveToEnd, MoveToStart};
+            cx.bind_keys([
+                KeyBinding::new("ctrl-end", MoveToEnd, Some("Input")),
+                KeyBinding::new("ctrl-home", MoveToStart, Some("Input")),
+            ]);
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -438,7 +495,16 @@ fn main() -> anyhow::Result<()> {
                     let view = cx.new(|cx| Folio::new(vault, w, cx));
                     let weak = view.downgrade();
                     w.on_window_should_close(cx, move |_, cx| {
-                        weak.update(cx, |s, cx| s.flush(cx)).unwrap_or(true)
+                        weak.update(cx, |s, cx| {
+                            if !s.flush(cx) {
+                                return false;
+                            }
+                            if let Err(e) = session::Session::save(s) {
+                                eprintln!("Workspace preferences: {e}")
+                            }
+                            true
+                        })
+                        .unwrap_or(true)
                     });
                     cx.new(|cx| Root::new(view, w, cx))
                 },

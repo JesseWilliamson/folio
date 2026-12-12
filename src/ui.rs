@@ -47,6 +47,7 @@ fn button(name: &'static str, c: Cmd, cx: &Context<Folio>) -> Stateful<Div> {
         Outline => "Outline",
         Read => "Switch reading and editing views",
         Search => "Search vault",
+        Switch => "Quick switcher",
         Back => "Go back",
         Forward => "Go forward",
         Reload => "Reload vault",
@@ -65,6 +66,62 @@ fn label(s: impl Into<SharedString>) -> Div {
     div().truncate().child(s.into())
 }
 impl Folio {
+    fn picker(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let choices = self.matches(cx);
+        let mut panel = col()
+            .id("picker")
+            .w(relative(0.84))
+            .max_w(px(568.))
+            .bg(rgb(SIDE))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(0x474747))
+            .shadow_lg()
+            .p_2()
+            .gap_1()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div().p_2().child(
+                    Input::new(&self.query)
+                        .prefix(icon("search"))
+                        .appearance(false)
+                        .bordered(false),
+                ),
+            )
+            .child(div().h_px().bg(rgb(LINE)));
+        if choices.is_empty() {
+            panel = panel.child(div().p_3().text_color(rgb(DIM)).child("No results"))
+        }
+        for (i, (name, c)) in choices.into_iter().take(10).enumerate() {
+            panel = panel.child(
+                action(("option", i), c, cx)
+                    .px_3()
+                    .h(px(33.))
+                    .when(self.selected == i, |d| d.bg(rgb(0x424242)))
+                    .child(label(name)),
+            )
+        }
+        panel = panel.child(
+            row()
+                .px_3()
+                .py_2()
+                .text_color(rgb(DIM))
+                .text_size(px(12.))
+                .child("↑ ↓   Navigate       Enter   Select       Esc   Dismiss"),
+        );
+        div()
+            .id("shade")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000066))
+            .flex()
+            .justify_center()
+            .pt(relative(0.12))
+            .items_start()
+            .occlude()
+            .on_click(cx.listener(|s, _, w, cx| s.run(Cancel, w, cx)))
+            .child(panel)
+    }
     fn explorer(&self, cx: &Context<Self>) -> Div {
         let mut list = col()
             .id("files")
@@ -73,10 +130,19 @@ impl Folio {
             .px(px(9.))
             .pb_4();
         let mut folders = HashSet::new();
-        for (n, (key, cmd)) in self.matches(cx).into_iter().enumerate() {
+        let entries = if matches!(self.mode, Palette | Switch) {
+            self.vault
+                .notes
+                .keys()
+                .map(|k| (k.clone(), Open(k.clone())))
+                .collect()
+        } else {
+            self.matches(cx)
+        };
+        for (n, (key, cmd)) in entries.into_iter().enumerate() {
             let mut indent = 0.;
             let mut skip = false;
-            if self.mode == Files {
+            if matches!(self.mode, Files | Palette | Switch) {
                 let mut prefix = String::new();
                 let mut parts = key.split('/').peekable();
                 while let Some(part) = parts.next() {
@@ -119,7 +185,7 @@ impl Folio {
             if skip {
                 continue;
             }
-            let text = if self.mode == Files {
+            let text = if matches!(self.mode, Files | Palette | Switch) {
                 title(&key).to_owned()
             } else {
                 key.clone()
@@ -151,7 +217,7 @@ impl Folio {
                 .child(space())
                 .child(button("panel-left", Left, cx)),
         );
-        panel = if matches!(self.mode, New | Search | Palette) {
+        panel = if matches!(self.mode, New | Search) {
             panel.child(
                 col()
                     .p_2()
@@ -245,22 +311,25 @@ impl Folio {
         } else {
             let incoming: Vec<_> = self
                 .vault
-                .notes
-                .iter()
-                .filter(|(k, v)| {
-                    links(v)
-                        .iter()
-                        .any(|t| self.vault.resolve(k, t).as_ref() == Some(&self.key))
-                })
+                .incoming
+                .get(&self.key)
+                .into_iter()
+                .flatten()
+                .map(|k| (k, &self.vault.notes[k]))
                 .collect();
             list = list.child(section(format!("Linked mentions   {}", incoming.len())));
             for (i, (k, v)) in incoming.into_iter().enumerate() {
                 let snippet = v
                     .lines()
-                    .find(|l| l.contains("[["))
+                    .find(|l| {
+                        links(l)
+                            .iter()
+                            .any(|t| self.vault.resolve(k, t).as_ref() == Some(&self.key))
+                    })
                     .unwrap_or_default()
                     .replace("[[", "")
-                    .replace("]]", "");
+                    .replace("]]", "")
+                    .replace("**", "");
                 list = list.child(
                     action(("ref", i), Open(k.clone()), cx)
                         .flex_col()
@@ -475,7 +544,7 @@ impl Render for Folio {
             .bg(rgb(SIDE))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(button("search", Search, cx))
+            .child(button("search", Switch, cx))
             .child(button("plus", New, cx))
             .child(button("chart-pie", Graph, cx))
             .child(button("calendar", Daily, cx))
@@ -497,7 +566,7 @@ impl Render for Folio {
                     .child(rail)
                     .when(
                         self.left && w.viewport_size().width > px(620.)
-                            || matches!(self.mode, Search | Palette | New),
+                            || matches!(self.mode, Search | New),
                         |d| d.child(self.explorer(cx).id("explorer")),
                     )
                     .child(center)
@@ -505,6 +574,9 @@ impl Render for Folio {
                         d.child(self.inspector(&body, cx).id("inspector"))
                     }),
             )
+            .when(matches!(self.mode, Palette | Switch), |d| {
+                d.child(self.picker(cx))
+            })
             .when(!self.error.is_empty(), |d| {
                 d.child(
                     row()

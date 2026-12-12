@@ -1800,10 +1800,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs 6.0.0",
  "gpui",
  "gpui-component",
  "gpui-component-assets",
  "pulldown-cmark",
+ "serde",
+ "serde_json",
  "tempfile",
  "walkdir",
 ]
