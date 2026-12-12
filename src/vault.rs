@@ -31,6 +31,7 @@ pub fn links(body: &str) -> Vec<String> {
 pub struct Vault {
     pub root: PathBuf,
     pub notes: BTreeMap<String, String>,
+    by_title: BTreeMap<String, Option<String>>,
     pub incoming: BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 impl Vault {
@@ -63,6 +64,7 @@ impl Vault {
             root,
             notes,
             incoming: BTreeMap::new(),
+            by_title: BTreeMap::new(),
         };
         v.rebuild();
         Ok(v)
@@ -79,6 +81,13 @@ impl Vault {
     }
     fn rebuild(&mut self) {
         self.incoming.clear();
+        self.by_title.clear();
+        for k in self.notes.keys() {
+            self.by_title
+                .entry(title(k).to_lowercase())
+                .and_modify(|entry| *entry = None)
+                .or_insert_with(|| Some(k.clone()));
+        }
         for k in self.notes.keys().cloned().collect::<Vec<_>>() {
             self.index(&k)
         }
@@ -98,12 +107,12 @@ impl Vault {
         if self.notes.contains_key(target) {
             return Some(target.to_owned());
         }
-        let mut candidates = self
-            .notes
-            .keys()
-            .filter(|k| title(k).eq_ignore_ascii_case(target));
-        let only = candidates.next()?;
-        candidates.next().is_none().then(|| only.clone())
+        self.by_title.get(&target.to_lowercase())?.clone()
+    }
+    pub fn ambiguous(&self, link: &str) -> bool {
+        let target = link.split('#').next().unwrap_or_default().trim();
+        let target = target.strip_suffix(".md").unwrap_or(target);
+        matches!(self.by_title.get(&target.to_lowercase()), Some(None))
     }
     pub fn create(&mut self, name: &str) -> Result<String> {
         let name = name.trim();
@@ -214,6 +223,7 @@ mod tests {
         v.create("Two/A")?;
         assert_eq!(v.resolve("One/B", "A").as_deref(), Some("One/A"));
         assert_eq!(v.resolve("B", "A"), None);
+        assert!(v.ambiguous("a.md#section"));
         Ok(())
     }
     #[cfg(unix)]

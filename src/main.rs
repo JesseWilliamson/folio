@@ -337,14 +337,7 @@ impl Folio {
             Follow(k) => {
                 if let Some(k) = self.vault.resolve(&self.key, &k) {
                     self.run(Open(k), w, cx)
-                } else if self
-                    .vault
-                    .notes
-                    .keys()
-                    .filter(|n| title(n).eq_ignore_ascii_case(&k))
-                    .count()
-                    > 1
-                {
+                } else if self.vault.ambiguous(&k) {
                     self.error = "Ambiguous link. Include the folder name.".into()
                 } else if !k.contains(':') {
                     match self.vault.create(k.split('#').next().unwrap_or_default()) {

@@ -123,12 +123,7 @@ impl Folio {
             .child(panel)
     }
     fn explorer(&self, cx: &Context<Self>) -> Div {
-        let mut list = col()
-            .id("files")
-            .flex_1()
-            .overflow_y_scroll()
-            .px(px(9.))
-            .pb_4();
+        let mut rows = Vec::new();
         let mut folders = HashSet::new();
         let entries = if matches!(self.mode, Palette | Switch) {
             self.vault
@@ -139,7 +134,7 @@ impl Folio {
         } else {
             self.matches(cx)
         };
-        for (n, (key, cmd)) in entries.into_iter().enumerate() {
+        for (key, cmd) in entries {
             let mut indent = 0.;
             let mut skip = false;
             if matches!(self.mode, Files | Palette | Switch) {
@@ -155,25 +150,13 @@ impl Folio {
                     prefix.push_str(part);
                     let closed = self.collapsed.contains(&prefix);
                     if folders.insert(prefix.clone()) {
-                        list = list.child(
-                            action(
-                                SharedString::from(format!("dir-{prefix}")),
-                                Folder(prefix.clone()),
-                                cx,
-                            )
-                            .h(px(27.))
-                            .pl(px(indent + 4.))
-                            .gap_1()
-                            .child(
-                                icon(if closed {
-                                    "chevron-right"
-                                } else {
-                                    "chevron-down"
-                                })
-                                .size(px(14.)),
-                            )
-                            .child(part.to_owned()),
-                        )
+                        rows.push((
+                            Folder(prefix.clone()),
+                            part.to_owned(),
+                            indent,
+                            Some(closed),
+                            false,
+                        ));
                     }
                     if closed {
                         skip = true;
@@ -190,17 +173,39 @@ impl Folio {
             } else {
                 key.clone()
             };
-            list = list.child(
-                action(("file", n), cmd, cx)
-                    .h(px(27.))
-                    .pl(px(indent + 21.))
-                    .pr_1()
-                    .when(self.key == key && !self.graph, |d| {
-                        d.bg(rgb(0x3d3d3d)).text_color(rgb(0xe5e5e5))
-                    })
-                    .child(label(text)),
-            )
+            rows.push((cmd, text, indent, None, self.key == key && !self.graph));
         }
+        let list = uniform_list(
+            "files",
+            rows.len(),
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|n| {
+                        let (cmd, text, indent, folder, active) = &rows[n];
+                        action(("entry", n), cmd.clone(), cx)
+                            .h(px(27.))
+                            .mx(px(9.))
+                            .pl(px(indent + if folder.is_some() { 4. } else { 21. }))
+                            .pr_1()
+                            .gap_1()
+                            .when_some(*folder, |d, closed| {
+                                d.child(
+                                    icon(if closed {
+                                        "chevron-right"
+                                    } else {
+                                        "chevron-down"
+                                    })
+                                    .size(px(14.)),
+                                )
+                            })
+                            .when(*active, |d| d.bg(rgb(0x3d3d3d)).text_color(rgb(0xe5e5e5)))
+                            .child(label(text.clone()))
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
         let mut panel = col()
             .w(px(229.))
             .h_full()
