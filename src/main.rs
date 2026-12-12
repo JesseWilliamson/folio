@@ -1,4 +1,5 @@
 mod graph;
+mod physics;
 mod reader;
 mod session;
 mod ui;
@@ -13,6 +14,14 @@ use vault::{Vault, links, title};
 
 #[derive(Clone, PartialEq)]
 enum Cmd {
+    Mark(String),
+    Locate(String),
+    CopyLink(String),
+    NewIn(String),
+    CollapseAll,
+    Reveal,
+    Section(usize),
+    Heading(usize),
     Recover,
     Open(String),
     Close(String),
@@ -21,6 +30,8 @@ enum Cmd {
     Search,
     Files,
     Graph,
+    ShowGraph,
+    CloseGraph,
     Read,
     Left,
     Right,
@@ -57,9 +68,18 @@ struct Folio {
     right_mode: Cmd,
     collapsed: HashSet<String>,
     stars: HashSet<String>,
+    popup: Option<(Cmd, Point<Pixels>)>,
+    widths: [f32; 2],
+    resizing: Option<(usize, f32, f32)>,
+    file_scroll: UniformListScrollHandle,
+    reveal: bool,
+    sections: [bool; 3],
+    reading_scroll: ScrollHandle,
     left: bool,
     right: bool,
     reading: bool,
+    network: Option<Entity<graph::Network>>,
+    graph_tab: usize,
     graph: bool,
     reverse: bool,
     error: String,
@@ -100,9 +120,18 @@ impl Folio {
             right_mode: Links,
             collapsed: HashSet::new(),
             stars: HashSet::new(),
+            popup: None,
+            widths: [229., 246.],
+            resizing: None,
+            file_scroll: UniformListScrollHandle::new(),
+            reveal: true,
+            sections: [true; 3],
+            reading_scroll: ScrollHandle::new(),
             left: true,
             right: true,
             reading: true,
+            network: None,
+            graph_tab: 0,
             graph: false,
             reverse: false,
             error: String::new(),
@@ -116,6 +145,9 @@ impl Folio {
             }
             s.tabs = session.tabs;
             s.stars = session.stars;
+            if let Some(widths) = session.widths {
+                s.widths = widths;
+            }
             s.left = session.left;
             s.right = session.right;
             s.collapsed = session.collapsed;
@@ -138,6 +170,9 @@ impl Folio {
         if self.tabs.contains(&self.key) && self.key != k {
             self.buffers
                 .insert(self.key.clone(), (self.editor.clone(), self.reading));
+        }
+        if self.key != k {
+            self.reading_scroll = ScrollHandle::new();
         }
         self.key = k;
         self.graph = false;
@@ -252,6 +287,7 @@ impl Folio {
     }
     fn run(&mut self, cmd: Cmd, w: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
+        self.popup = None;
         if cmd == Recover {
             let body = self.editor.read(cx).value().to_string();
             let name = format!(
@@ -283,7 +319,56 @@ impl Folio {
         }
         match cmd {
             Recover | Save => {}
+            CopyLink(k) => cx.write_to_clipboard(ClipboardItem::new_string(format!("[[{k}]]"))),
+            Mark(k) => {
+                if !self.stars.remove(&k) {
+                    self.stars.insert(k);
+                }
+            }
+            Locate(k) => {
+                self.run(Open(k), w, cx);
+                self.run(Reveal, w, cx)
+            }
+            NewIn(k) => {
+                self.run(New, w, cx);
+                self.query
+                    .update(cx, |q, cx| q.set_value(format!("{k}/"), w, cx));
+            }
+            CollapseAll => {
+                if self.collapsed.is_empty() {
+                    for k in self.vault.notes.keys() {
+                        for (at, _) in k.match_indices('/') {
+                            self.collapsed.insert(k[..at].to_owned());
+                        }
+                    }
+                } else {
+                    self.collapsed.clear()
+                }
+            }
+            Reveal => {
+                self.mode = Files;
+                self.left = true;
+                self.reveal = true;
+                for (i, _) in self.key.match_indices('/') {
+                    self.collapsed.remove(&self.key[..i]);
+                }
+            }
+            Section(i) => self.sections[i] = !self.sections[i],
+            Heading(i) => {
+                self.reading = true;
+                self.graph = false;
+                self.reading_scroll.scroll_to_top_of_item(i + 1);
+                self.restore_focus(w, cx)
+            }
+
             Open(k) => {
+                if k == self.key {
+                    self.graph = false;
+                    self.mode = Files;
+                    self.restore_focus(w, cx);
+                    return;
+                }
+
                 if k != self.key && !self.key.is_empty() {
                     self.past.push(self.key.clone());
                     self.future.clear()
@@ -291,6 +376,9 @@ impl Folio {
                 self.open(k, w, cx)
             }
             Close(k) => {
+                if self.tabs.iter().take(self.graph_tab).any(|t| t == &k) {
+                    self.graph_tab -= 1;
+                }
                 self.tabs.retain(|v| v != &k);
                 self.buffers.remove(&k);
                 if self.key == k {
@@ -322,7 +410,9 @@ impl Folio {
             }
             Search | New | Palette | Switch => {
                 self.selected = 0;
-                self.left = true;
+                if matches!(cmd, Search | New) {
+                    self.left = true;
+                }
                 self.mode = cmd;
                 self.query.update(cx, |q, cx| {
                     q.set_value("", w, cx);
@@ -364,8 +454,23 @@ impl Folio {
                 self.mode = Files;
                 self.restore_focus(w, cx)
             }
-            Graph => {
-                self.graph = !self.graph;
+            CloseGraph => {
+                self.graph = false;
+                self.network = None;
+                self.restore_focus(w, cx)
+            }
+            Graph | ShowGraph => {
+                self.graph = cmd == ShowGraph || !self.graph;
+                if self.graph {
+                    let owner = cx.weak_entity();
+                    let mut graph = graph::Network::new(owner, &self.vault, &self.key);
+                    if let Some(previous) = &self.network {
+                        graph.resume(previous.read(cx));
+                    } else {
+                        self.graph_tab = self.tabs.len()
+                    }
+                    self.network = Some(cx.new(|_| graph))
+                }
                 self.mode = Files;
                 self.restore_focus(w, cx)
             }
@@ -376,7 +481,13 @@ impl Folio {
                     self.restore_focus(w, cx)
                 }
             }
-            Left => self.left = !self.left,
+            Left => {
+                self.left = !self.left;
+                if !self.left {
+                    self.mode = Files;
+                    self.restore_focus(w, cx)
+                }
+            }
             Right => self.right = !self.right,
             Folder(f) => {
                 if !self.collapsed.remove(&f) {
@@ -389,7 +500,10 @@ impl Folio {
                     self.stars.insert(self.key.clone());
                 }
             }
-            Stars => self.mode = Stars,
+            Stars => {
+                self.mode = Stars;
+                self.restore_focus(w, cx)
+            }
             Outline | Links => self.right_mode = cmd,
             Reload => match Vault::load(&self.vault.root) {
                 Ok(v) => {
@@ -419,6 +533,13 @@ impl Folio {
         }
     }
     fn keys(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.take().is_some() {
+            cx.notify();
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         let m = e.keystroke.modifiers;
         let k = e.keystroke.key.as_str();
         if matches!(self.mode, Palette | Switch) && matches!(k, "up" | "down") {
@@ -431,6 +552,17 @@ impl Folio {
             cx.notify();
             return;
         }
+        if self.graph
+            && matches!(self.mode, Files | Stars)
+            && !m.control
+            && !m.platform
+            && let Some(net) = &self.network
+            && net.update(cx, |n, cx| n.keyboard(k, m.shift, cx))
+        {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         let c = if m.control || m.platform {
             match k {
                 "n" => New,
@@ -439,7 +571,7 @@ impl Folio {
                 "g" => Graph,
                 "e" => Read,
                 "s" => Save,
-                "w" if self.graph => Graph,
+                "w" if self.graph => CloseGraph,
                 "w" => Close(self.key.clone()),
                 "b" if m.shift => Left,
                 "f" if m.shift => Search,

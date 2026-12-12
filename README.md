@@ -6,7 +6,7 @@ A native Markdown notebook built in Rust with GPUI. Open a folder, follow wiki l
 
 ![Folio reading a field journal in the sample vault](docs/workspace.png)
 
-[18-second screen recording](docs/folio.mp4) · [Graph view](docs/graph.png) · [Quick switcher](docs/switcher.png)
+[Graph and sidebar demo](docs/interactions.mp4) · [Original editing demo](docs/folio.mp4) · [Graph view](docs/graph.png) · [Quick switcher](docs/switcher.png)
 
 ## Run
 
@@ -25,7 +25,7 @@ To work in another directory, run `cargo run --locked -- "/path/to/vault"`. The 
 
 ## Take a tour
 
-Open **Field journal**, tick a task and follow **Coastal walk**. The right sidebar shows incoming and outgoing links. Press **Ctrl+G** to see the current note at the centre of the graph. Click a node to open it. Press **Ctrl+E** to edit the Markdown source.
+Open **Field journal**, tick a task and follow **Coastal walk**. The right sidebar shows incoming and outgoing links. Press **Ctrl+G** to open the graph. The current note appears in purple. Click a circle to open it. Press **Ctrl+E** to edit the Markdown source.
 
 | Shortcut | Action |
 | --- | --- |
@@ -42,6 +42,12 @@ Open **Field journal**, tick a task and follow **Coastal walk**. The right sideb
 
 Use the calendar for a daily note. The star bookmarks a note. On normal window close Folio writes open tabs, bookmarks, collapsed folders and sidebar visibility under the platform configuration directory in `folio/`. It leaves Obsidian configuration alone.
 
+## Graph and sidebars
+
+Drag a circle to pull connected notes along. Release while moving to throw it, or hold still before releasing. Drag empty space to pan. The wheel zooms around the pointer. Use the arrow keys to pan, hold Shift for larger steps, and press **0** to fit the graph. The gear opens controls for pausing the simulation, adjusting repulsion and changing link length. Switching tabs preserves the layout and camera during the session.
+
+Drag either sidebar divider to resize it. Double-click the divider to reset it. Click anywhere across a file row to reuse the active note tab. Ctrl-click, Cmd-click or middle-click to open another tab. Right-click a file or graph node for bookmarks, wiki links and file reveal. Click a heading in the outline to jump to its section in reading view.
+
 ## Data and compatibility
 
 Folio waits 350 ms after typing, then writes a temporary file alongside the note, syncs it and checks the original content before replacing it. Navigation also flushes edits. If another editor changed the file, use **Save draft as new note** to keep both versions. The check and replacement are separate operations, so a concurrent write can still race them. Use **Reload vault** after external changes. Filesystem metadata such as extended attributes may not survive replacement.
@@ -57,6 +63,8 @@ cargo test --locked
 cargo build --locked
 # Optional Linux UI smoke test with Xvfb, xauth, xdotool and a Vulkan driver
 xvfb-run -a -s "-screen 0 1360x856x24" bash tests/desktop.sh
+# Pointer tests also require ImageMagick and 1x display scaling
+xvfb-run -a -s "-screen 0 1360x856x24" bash tests/pointer.sh
 ```
 
 The smoke test types into a disposable vault, switches notes, verifies saved bytes and simulates an external edit. Run it on an isolated display because it sends keyboard events.

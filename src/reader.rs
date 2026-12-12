@@ -93,7 +93,11 @@ impl Block {
         rows.push(line.child(content))
     }
 }
-pub fn render(body: &str, cx: &Context<Folio>) -> Vec<Div> {
+pub fn render(
+    body: &str,
+    cx: &Context<Folio>,
+    headings: &mut Vec<(usize, usize, String)>,
+) -> Vec<Div> {
     let mut rows = vec![];
     let mut b = Block::default();
     let (mut bold, mut italic, mut strike, mut quote, mut code) =
@@ -125,6 +129,9 @@ pub fn render(body: &str, cx: &Context<Folio>) -> Vec<Div> {
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item => {
+                    if b.heading > 0 && !b.text.is_empty() {
+                        headings.push((rows.len(), b.heading, b.text.clone()));
+                    }
                     b.finish(&mut rows, quote, code, cx)
                 }
                 TagEnd::List(_) => {

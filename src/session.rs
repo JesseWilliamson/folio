@@ -11,6 +11,7 @@ pub struct Session {
     pub current: String,
     pub stars: HashSet<String>,
     pub collapsed: HashSet<String>,
+    pub widths: Option<[f32; 2]>,
     pub left: bool,
     pub right: bool,
 }
@@ -45,6 +46,7 @@ impl Session {
                 current: s.key.clone(),
                 stars: s.stars.clone(),
                 collapsed: s.collapsed.clone(),
+                widths: Some(s.widths),
                 left: s.left,
                 right: s.right,
             },
