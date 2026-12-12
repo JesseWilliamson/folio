@@ -1,0 +1,16 @@
+[package]
+name = "folio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+gpui-component-assets = "0.5.1"
+tempfile = "3"
+anyhow = "1"
+walkdir = "2"
+chrono = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
+[profile.dev]
+debug = 0
